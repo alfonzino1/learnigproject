@@ -1,17 +1,18 @@
 {
-  "name": "mlops-path",
+  "name": "analyst-path",
   "version": "1.0.0",
   "private": true,
-  "description": "Личный трекер бесплатного пути в MLOps: все курсы в одном месте с отслеживанием прогресса.",
+  "description": "Личный трекер пути системного и бизнес-аналитика: материалы в одном месте с отслеживанием прогресса.",
   "scripts": {
     "dev": "next dev -p 3100",
     "build": "next build",
     "start": "next start -p 3100",
     "typecheck": "tsc --noEmit",
+    "test": "node --import tsx --test scripts/schedule.test.ts",
     "db:init": "tsx scripts/init-db.ts"
   },
   "dependencies": {
-    "better-sqlite3": "^13.2.0",
+    "@libsql/client": "^0.18.0",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.88.0",
@@ -21,7 +22,6 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.5",
-    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^24.19.4",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",

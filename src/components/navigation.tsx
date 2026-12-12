@@ -1,13 +1,14 @@
 "use client";
 
 import clsx from "clsx";
-import { LayoutDashboard, LibraryBig, Map, Sparkles } from "lucide-react";
+import { CalendarDays, LayoutDashboard, LibraryBig, Map, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ACCENT, NAV_STAGES } from "@/lib/course-meta";
 
 const NAV_ITEMS = [
   { href: "/", label: "Дашборд", icon: LayoutDashboard, exact: true },
+  { href: "/calendar", label: "Календарь", icon: CalendarDays },
   { href: "/courses", label: "Библиотека", icon: LibraryBig },
   { href: "/roadmap", label: "Roadmap", icon: Map },
 ];
@@ -19,13 +20,13 @@ function isActive(pathname: string, href: string, exact?: boolean) {
 
 function Logo() {
   return (
-    <Link href="/" className="flex items-center gap-3" aria-label="MLOps Path — на дашборд">
+    <Link href="/" className="flex items-center gap-3" aria-label="Analyst Path — на дашборд">
       <span className="grid h-10 w-10 place-items-center rounded-xl bg-gradient-to-br from-sky-400 to-violet-500 text-white shadow-lg shadow-sky-500/20">
         <Sparkles className="h-5 w-5" />
       </span>
       <span className="leading-tight">
-        <span className="block text-sm font-semibold tracking-wide text-white">MLOps Path</span>
-        <span className="block text-[11px] text-muted">8–10 месяцев · 10–15 ч/нед</span>
+        <span className="block text-sm font-semibold tracking-wide text-white">Analyst Path</span>
+        <span className="block text-[11px] text-muted">24 недели · 10–15 ч/нед</span>
       </span>
     </Link>
   );
@@ -107,7 +108,7 @@ export function Sidebar() {
         <div className="rounded-2xl border border-line bg-panel/80 p-4">
           <p className="text-sm font-medium text-white">Правило пути</p>
           <p className="mt-1.5 text-xs leading-relaxed text-muted">
-            После каждого этапа — мини-проект. GitHub и умение объяснить решения важнее сертификатов.
+            После каждого этапа — артефакт: схема, модель или API-спека. Портфолио важнее сертификатов.
           </p>
         </div>
       </div>

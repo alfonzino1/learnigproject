@@ -92,7 +92,7 @@ export function CourseFilters({
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Поиск: MLflow, Docker, Stepik…"
+            placeholder="Поиск: BPMN, SQL, Stepik…"
             aria-label="Поиск по материалам"
             className="h-10 w-full rounded-xl border border-line bg-canvas/60 pl-9 pr-9 text-sm text-white outline-none transition placeholder:text-slate-500 focus:border-sky-400/60"
           />

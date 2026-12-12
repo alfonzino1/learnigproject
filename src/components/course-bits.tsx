@@ -48,7 +48,15 @@ export function LanguageBadge({ language }: { language: Language }) {
   );
 }
 
-export function FreeBadge() {
+export function FreeBadge({ free = true }: { free?: boolean }) {
+  if (!free) {
+    return (
+      <Badge className="border-amber-400/20 bg-amber-400/[0.07] text-amber-300">
+        Проверь цену
+      </Badge>
+    );
+  }
+
   return (
     <Badge className="border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-300">
       Бесплатно

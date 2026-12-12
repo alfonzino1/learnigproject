@@ -7,7 +7,7 @@ import { FormatBadge, FreeBadge, LanguageBadge } from "@/components/course-bits"
 import { ProgressEditor } from "@/components/progress-editor";
 import { ProgressBar, StatusPill } from "@/components/ui";
 import { ACCENT, FORMAT_LABELS, LANGUAGE_LABELS } from "@/lib/course-meta";
-import { getCourseById, getStageBySlug } from "@/lib/queries";
+import { getChildCourses, getCourseById, getStageBySlug } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -37,7 +37,7 @@ export async function generateMetadata({
   params: Promise<{ id: string }>;
 }): Promise<Metadata> {
   const { id } = await params;
-  const course = getCourseById(Number(id));
+  const course = await getCourseById(Number(id));
   return { title: course?.title ?? "Материал" };
 }
 
@@ -47,11 +47,12 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
 
   if (!Number.isInteger(courseId) || courseId <= 0) notFound();
 
-  const course = getCourseById(courseId);
+  const course = await getCourseById(courseId);
   if (!course) notFound();
 
-  const stage = getStageBySlug(course.stageSlug);
+  const stage = await getStageBySlug(course.stageSlug);
   const palette = ACCENT[course.accent];
+  const children = course.childCount > 0 ? await getChildCourses(course.id) : [];
 
   return (
     <div className="space-y-6">
@@ -73,8 +74,17 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
         </Link>
         <FormatBadge format={course.format} />
         <LanguageBadge language={course.language} />
-        <FreeBadge />
+        <FreeBadge free={course.isFree} />
         <StatusPill percent={course.percent} />
+        {course.parentId !== null && course.parentTitle && (
+          <Link
+            href={`/courses/${course.parentId}`}
+            className="inline-flex items-center gap-1.5 rounded-md border border-sky-400/25 bg-sky-400/10 px-2 py-1 text-[11px] font-medium text-sky-300 transition hover:bg-sky-400/20"
+          >
+            <Layers className="h-3 w-3" />
+            {course.parentTitle}
+          </Link>
+        )}
       </div>
 
       <div>
@@ -132,14 +142,68 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
             )}
           </section>
 
-          <ProgressEditor
-            key={course.id}
-            courseId={course.id}
-            initialPercent={course.percent}
-            initialHours={course.hoursSpent}
-            initialNotes={course.notes}
-            estimatedHours={course.estimatedHours}
-          />
+          {children.length > 0 ? (
+            <section className="rounded-2xl border border-line bg-panel/70 p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
+                  Подкурсы программы · {children.length}
+                </h2>
+                <span className="text-[11px] text-muted">
+                  {children.filter((child) => child.percent >= 100).length} из {children.length}{" "}
+                  пройдено
+                </span>
+              </div>
+
+              <ul className="mt-4 divide-y divide-line-soft">
+                {children.map((child, index) => (
+                  <li key={child.id} className="py-3">
+                    <div className="flex items-start gap-3">
+                      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md border border-line bg-white/[0.04] text-[10px] font-semibold text-slate-400">
+                        {String(index + 1).padStart(2, "0")}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          href={`/courses/${child.id}`}
+                          className="text-sm font-medium text-slate-200 transition hover:text-sky-200"
+                        >
+                          {child.title}
+                        </Link>
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                          {child.provider} · ~{child.estimatedHours} ч
+                        </p>
+                        <div className="mt-2 flex items-center gap-3">
+                          <ProgressBar
+                            value={child.percent}
+                            accent={child.accent}
+                            size="sm"
+                            className="max-w-sm"
+                          />
+                          <span className="w-8 shrink-0 text-right text-[11px] text-slate-400">
+                            {child.percent}%
+                          </span>
+                        </div>
+                      </div>
+                      <StatusPill percent={child.percent} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+
+              <p className="mt-3 text-[11px] text-muted">
+                Прогресс программы агрегируется по подкурсам: отметьте каждый, чтобы закрыть
+                программу.
+              </p>
+            </section>
+          ) : (
+            <ProgressEditor
+              key={course.id}
+              courseId={course.id}
+              initialPercent={course.percent}
+              initialHours={course.hoursSpent}
+              initialNotes={course.notes}
+              estimatedHours={course.estimatedHours}
+            />
+          )}
         </div>
 
         <aside className="space-y-4">
@@ -156,7 +220,10 @@ export default async function CoursePage({ params }: { params: Promise<{ id: str
               />
               <MetaRow label="Формат" value={FORMAT_LABELS[course.format]} />
               <MetaRow label="Язык" value={LANGUAGE_LABELS[course.language]} />
-              <MetaRow label="Стоимость" value="Бесплатно" />
+              <MetaRow
+                label="Стоимость"
+                value={course.isFree ? "Бесплатно" : "Проверьте на странице"}
+              />
               <MetaRow label="Оценка" value={`~${course.estimatedHours} ч`} />
               <MetaRow label="Начато" value={formatDate(course.startedAt)} />
               <MetaRow label="Завершено" value={formatDate(course.completedAt)} />

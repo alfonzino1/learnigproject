@@ -12,8 +12,8 @@ const DOT: Record<"todo" | "in_progress" | "done", string> = {
   done: "bg-emerald-400",
 };
 
-export default function RoadmapPage() {
-  const stages = getStageViews();
+export default async function RoadmapPage() {
+  const stages = await getStageViews();
   const totalCourses = stages.reduce((sum, stage) => sum + stage.total, 0);
   const totalHours = stages.reduce((sum, stage) => sum + stage.hoursPlanned, 0);
   const done = stages.reduce((sum, stage) => sum + stage.done, 0);
@@ -26,7 +26,7 @@ export default function RoadmapPage() {
           Roadmap
         </p>
         <h1 className="mt-2 text-balance text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-          8–10 месяцев до MLOps
+          24 недели до системного аналитика
         </h1>
         <p className="mt-3 text-sm leading-relaxed text-muted">
           Последовательность этапов из бесплатных материалов. Двигайтесь сверху вниз, закрепляйте
@@ -151,7 +151,7 @@ export default function RoadmapPage() {
           </p>
           <p>
             <span className="font-medium text-slate-200">Ищите работу параллельно.</span> Стажировки и
-            junior-позиции DevOps/ML — нормальный вход в MLOps.
+            junior-позиции аналитика — нормальный вход в профессию.
           </p>
         </div>
       </div>

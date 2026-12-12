@@ -1,12 +1,17 @@
 import { asc, eq, sql } from "drizzle-orm";
-import { db } from "@/db/client";
-import { courses, progress, stages } from "@/db/schema";
+import { db, ensureDb } from "@/db/client";
+import { courses, progress, scheduleItems, settings, stages } from "@/db/schema";
 import type { Accent, CourseFormat, CourseStatus, Language } from "@/lib/course-meta";
 import { statusOf } from "@/lib/course-meta";
+import { addDays, diffDays, startOfWeek, todayIso } from "@/lib/dates";
+import { defaultScheduleSettings, parseStudyDays } from "@/lib/schedule";
 
 export type CourseView = {
   id: number;
   stageId: number;
+  parentId: number | null;
+  parentTitle: string | null;
+  childCount: number;
   stageSlug: string;
   stageTitle: string;
   stageMonths: string;
@@ -55,11 +60,14 @@ export type Overview = {
   hoursPlanned: number;
 };
 
-export function getCourses(): CourseView[] {
-  const rows = db
+export async function getCourses(): Promise<CourseView[]> {
+  await ensureDb();
+
+  const rows = await db
     .select({
       id: courses.id,
       stageId: courses.stageId,
+      parentId: courses.parentId,
       stageSlug: stages.slug,
       stageTitle: stages.title,
       stageMonths: stages.months,
@@ -82,10 +90,73 @@ export function getCourses(): CourseView[] {
     .from(courses)
     .innerJoin(stages, eq(courses.stageId, stages.id))
     .leftJoin(progress, eq(progress.courseId, courses.id))
-    .orderBy(asc(stages.position), asc(courses.position))
+    .orderBy(asc(stages.position), asc(courses.position), asc(courses.id))
     .all();
 
-  return rows;
+  const titleById = new Map(rows.map((row) => [row.id, row.title]));
+  const childrenByParent = new Map<number, typeof rows>();
+
+  for (const row of rows) {
+    if (row.parentId === null) continue;
+    const list = childrenByParent.get(row.parentId);
+    if (list) list.push(row);
+    else childrenByParent.set(row.parentId, [row]);
+  }
+
+  return rows.map((row) => {
+    const children = childrenByParent.get(row.id) ?? [];
+    const parentTitle = row.parentId === null ? null : (titleById.get(row.parentId) ?? null);
+
+    // Курс-контейнер не имеет собственного прогресса: он агрегирует подкурсы.
+    if (children.length === 0) {
+      return { ...row, parentTitle, childCount: 0 };
+    }
+
+    const started = children
+      .map((child) => child.startedAt)
+      .filter((value): value is string => Boolean(value))
+      .sort();
+    const allDone = children.every((child) => child.percent >= 100);
+    const completed = children
+      .map((child) => child.completedAt)
+      .filter((value): value is string => Boolean(value))
+      .sort();
+
+    return {
+      ...row,
+      parentTitle,
+      childCount: children.length,
+      estimatedHours: children.reduce((sum, child) => sum + child.estimatedHours, 0),
+      hoursSpent: roundHours(children.reduce((sum, child) => sum + child.hoursSpent, 0)),
+      percent: weightedPercent(children),
+      notes: "",
+      startedAt: started[0] ?? null,
+      completedAt: allDone ? (completed[completed.length - 1] ?? null) : null,
+      updatedAt:
+        children
+          .map((child) => child.updatedAt)
+          .sort()
+          .at(-1) ?? "",
+    };
+  });
+}
+
+export function isProgram(course: CourseView): boolean {
+  return course.childCount > 0;
+}
+
+/** Материалы без вложенных подкурсов — именно они попадают в график и статистику. */
+export async function getLeafCourses(): Promise<CourseView[]> {
+  return (await getCourses()).filter((course) => course.childCount === 0);
+}
+
+/** Курсы верхнего уровня: программы и самостоятельные материалы. */
+export async function getTopLevelCourses(): Promise<CourseView[]> {
+  return (await getCourses()).filter((course) => course.parentId === null);
+}
+
+export async function getChildCourses(parentId: number): Promise<CourseView[]> {
+  return (await getCourses()).filter((course) => course.parentId === parentId);
 }
 
 function weightedPercent(items: { percent: number; estimatedHours: number }[]): number {
@@ -115,8 +186,8 @@ function pickNextCourse(items: CourseView[]): CourseView | null {
   return items.find((item) => item.percent === 0) ?? null;
 }
 
-export function getOverview(): Overview {
-  const all = getCourses();
+export async function getOverview(): Promise<Overview> {
+  const all = await getLeafCourses();
 
   return {
     total: all.length,
@@ -129,12 +200,15 @@ export function getOverview(): Overview {
   };
 }
 
-export function getStageViews(): StageView[] {
-  const stageRows = db.select().from(stages).orderBy(asc(stages.position)).all();
-  const all = getCourses();
+export async function getStageViews(): Promise<StageView[]> {
+  await ensureDb();
+  const stageRows = await db.select().from(stages).orderBy(asc(stages.position)).all();
+  const all = await getCourses();
+  const leaves = all.filter((course) => course.childCount === 0);
+  const topLevel = all.filter((course) => course.parentId === null);
 
   return stageRows.map((stage) => {
-    const items = all.filter((item) => item.stageId === stage.id);
+    const items = leaves.filter((item) => item.stageId === stage.id);
 
     return {
       ...stage,
@@ -145,24 +219,28 @@ export function getStageViews(): StageView[] {
       hoursPlanned: items.reduce((sum, item) => sum + item.estimatedHours, 0),
       hoursSpent: roundHours(items.reduce((sum, item) => sum + item.hoursSpent, 0)),
       nextCourse: pickNextCourse(items),
-      courses: items,
+      courses: topLevel.filter((item) => item.stageId === stage.id),
     };
   });
 }
 
-export function getActiveCourses(limit = 4): CourseView[] {
-  return getCourses()
+export async function getActiveCourses(limit = 4): Promise<CourseView[]> {
+  return (await getLeafCourses())
     .filter((item) => item.percent > 0 && item.percent < 100)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, limit);
 }
 
-export function getCourseById(id: number): CourseView | undefined {
-  return getCourses().find((item) => item.id === id);
+export async function getFirstCourse(): Promise<CourseView | undefined> {
+  return (await getLeafCourses()).find((item) => item.percent === 0);
 }
 
-export function getStageBySlug(slug: string): StageView | undefined {
-  return getStageViews().find((stage) => stage.slug === slug);
+export async function getCourseById(id: number): Promise<CourseView | undefined> {
+  return (await getCourses()).find((item) => item.id === id);
+}
+
+export async function getStageBySlug(slug: string): Promise<StageView | undefined> {
+  return (await getStageViews()).find((stage) => stage.slug === slug);
 }
 
 export type CourseFilters = {
@@ -196,4 +274,152 @@ export function filterCourses(items: CourseView[], filters: CourseFilters): Cour
     }
     return true;
   });
+}
+
+export type ScheduleSettingsView = {
+  startDate: string;
+  weeklyHours: number;
+  studyDays: number[];
+};
+
+export async function getScheduleSettings(): Promise<ScheduleSettingsView> {
+  await ensureDb();
+  const row = await db.select().from(settings).where(eq(settings.id, 1)).get();
+
+  if (!row) return defaultScheduleSettings();
+
+  return {
+    startDate: row.startDate,
+    weeklyHours: row.weeklyHours,
+    studyDays: parseStudyDays(row.studyDays),
+  };
+}
+
+export type ScheduleEntryView = {
+  course: CourseView;
+  startDate: string;
+  endDate: string;
+  plannedHours: number;
+  position: number;
+};
+
+export async function getSchedule(): Promise<ScheduleEntryView[]> {
+  await ensureDb();
+  const rows = await db.select().from(scheduleItems).orderBy(asc(scheduleItems.position)).all();
+  const courseById = new Map((await getCourses()).map((course) => [course.id, course]));
+
+  return rows.flatMap((row) => {
+    const course = courseById.get(row.courseId);
+    if (!course) return [];
+
+    return [
+      {
+        course,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        plannedHours: row.plannedHours,
+        position: row.position,
+      },
+    ];
+  });
+}
+
+export type ScheduleWeekView = {
+  index: number;
+  weekStart: string;
+  weekEnd: string;
+  isCurrent: boolean;
+  items: ScheduleEntryView[];
+  plannedHours: number;
+  doneHours: number;
+  percent: number;
+};
+
+export async function getScheduleWeeks(): Promise<ScheduleWeekView[]> {
+  const entries = await getSchedule();
+  const groups = new Map<string, ScheduleEntryView[]>();
+
+  for (const entry of entries) {
+    const key = startOfWeek(entry.startDate);
+    const list = groups.get(key);
+    if (list) list.push(entry);
+    else groups.set(key, [entry]);
+  }
+
+  const currentKey = startOfWeek(todayIso());
+  const keys = [...groups.keys()].sort();
+
+  return keys.map((weekStart, index) => {
+    const items = groups.get(weekStart) ?? [];
+    const plannedHours = roundHours(items.reduce((sum, item) => sum + item.plannedHours, 0));
+
+    const earned = items.reduce(
+      (sum, item) =>
+        sum +
+        (Math.min(Math.max(item.course.percent, 0), 100) / 100) * item.plannedHours,
+      0,
+    );
+
+    return {
+      index: index + 1,
+      weekStart,
+      weekEnd: addDays(weekStart, 6),
+      isCurrent: weekStart === currentKey,
+      items,
+      plannedHours,
+      doneHours: roundHours(earned),
+      percent: plannedHours === 0 ? 0 : Math.round((earned / plannedHours) * 100),
+    };
+  });
+}
+
+export type TodayAgenda = {
+  today: string;
+  overdue: ScheduleEntryView[];
+  dueToday: ScheduleEntryView[];
+  upcoming: ScheduleEntryView[];
+  currentWeek: ScheduleWeekView | null;
+};
+
+export async function getTodayAgenda(): Promise<TodayAgenda> {
+  const today = todayIso();
+  const open = (await getSchedule()).filter((entry) => entry.course.percent < 100);
+  const weeks = await getScheduleWeeks();
+
+  return {
+    today,
+    overdue: open
+      .filter((entry) => entry.endDate < today)
+      .sort((a, b) => a.endDate.localeCompare(b.endDate)),
+    dueToday: open.filter((entry) => entry.startDate <= today && entry.endDate >= today),
+    upcoming: open
+      .filter((entry) => entry.startDate > today)
+      .sort((a, b) => a.startDate.localeCompare(b.startDate))
+      .slice(0, 3),
+    currentWeek: weeks.find((week) => week.isCurrent) ?? null,
+  };
+}
+
+export async function getScheduleSummary(): Promise<{
+  firstDate: string | null;
+  lastDate: string | null;
+  weeks: number;
+  plannedHours: number;
+}> {
+  const entries = await getSchedule();
+
+  if (entries.length === 0) {
+    return { firstDate: null, lastDate: null, weeks: 0, plannedHours: 0 };
+  }
+
+  const dates = entries.map((entry) => entry.endDate).sort();
+  const lastDate = dates[dates.length - 1];
+  const spanDays = diffDays(entries[0].startDate, lastDate) + 1;
+
+  return {
+    firstDate: entries[0].startDate,
+    lastDate,
+    weeks: Math.max(1, Math.ceil(spanDays / 7)),
+    plannedHours: roundHours(entries.reduce((sum, entry) => sum + entry.plannedHours, 0)),
+  };
 }

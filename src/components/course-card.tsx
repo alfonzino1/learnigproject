@@ -1,9 +1,9 @@
-import { Clock } from "lucide-react";
+import { Clock, Layers } from "lucide-react";
 import Link from "next/link";
 import { ACCENT } from "@/lib/course-meta";
 import type { CourseView } from "@/lib/queries";
-import { FormatBadge, LanguageBadge } from "./course-bits";
-import { ProgressBar, StatusPill } from "./ui";
+import { FormatBadge, FreeBadge, LanguageBadge } from "./course-bits";
+import { Badge, ProgressBar, StatusPill } from "./ui";
 
 export function CourseCard({ course, showStage = false }: { course: CourseView; showStage?: boolean }) {
   const palette = ACCENT[course.accent];
@@ -20,6 +20,13 @@ export function CourseCard({ course, showStage = false }: { course: CourseView; 
       <div className="relative flex flex-wrap items-center gap-1.5">
         <FormatBadge format={course.format} />
         <LanguageBadge language={course.language} />
+        <FreeBadge free={course.isFree} />
+        {course.childCount > 0 && (
+          <Badge className="border-sky-400/20 bg-sky-400/[0.07] text-sky-300">
+            <Layers className="h-3.5 w-3.5" />
+            {course.childCount} подкурсов
+          </Badge>
+        )}
         {showStage && (
           <span className={`text-[11px] font-medium ${palette.text}`}>{course.stageTitle}</span>
         )}

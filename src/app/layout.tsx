@@ -5,12 +5,12 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "MLOps Path — трекер пути в MLOps",
-    template: "%s · MLOps Path",
+    default: "Analyst Path — трекер пути системного аналитика",
+    template: "%s · Analyst Path",
   },
   description:
-    "Все бесплатные курсы пути в MLOps в одном месте: прогресс, часы, заметки и roadmap на 8–10 месяцев.",
-  applicationName: "MLOps Path",
+    "Все материалы пути системного и бизнес-аналитика в одном месте: прогресс, часы, заметки и roadmap на 24 недели.",
+  applicationName: "Analyst Path",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

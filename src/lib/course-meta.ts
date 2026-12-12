@@ -10,7 +10,7 @@ export type CourseFormat =
   | "article"
   | "tool";
 
-export type Accent = "sky" | "violet" | "emerald" | "amber" | "rose";
+export type Accent = "sky" | "violet" | "emerald" | "amber" | "rose" | "teal" | "indigo";
 
 export type CourseStatus = "todo" | "in_progress" | "done";
 
@@ -93,15 +93,33 @@ export const ACCENT: Record<
     dot: "bg-rose-400",
     glow: "bg-rose-500/20",
   },
+  teal: {
+    text: "text-teal-300",
+    bg: "bg-teal-400/10",
+    border: "border-teal-400/25",
+    bar: "from-teal-400 to-emerald-300",
+    dot: "bg-teal-400",
+    glow: "bg-teal-500/20",
+  },
+  indigo: {
+    text: "text-indigo-300",
+    bg: "bg-indigo-400/10",
+    border: "border-indigo-400/25",
+    bar: "from-indigo-400 to-sky-300",
+    dot: "bg-indigo-400",
+    glow: "bg-indigo-500/20",
+  },
 };
 
 export const NAV_STAGES: { slug: string; title: string; short: string; accent: Accent }[] = [
-  { slug: "foundation", title: "Фундамент", short: "Python · Linux · Git", accent: "sky" },
-  { slug: "ml-basics", title: "Основы ML", short: "ML · нейросети", accent: "violet" },
-  { slug: "devops", title: "DevOps-база", short: "Docker · K8s · CI/CD", accent: "emerald" },
-  { slug: "mlops", title: "MLOps", short: "MLflow · DVC · пайплайны", accent: "amber" },
-  { slug: "portfolio", title: "Портфолио", short: "Проект · работа", accent: "rose" },
+  { slug: "foundation", title: "Фундамент аналитика", short: "Роль · требования", accent: "sky" },
+  { slug: "requirements", title: "Требования", short: "FR/NFR · User Story", accent: "violet" },
+  { slug: "sql", title: "SQL и PostgreSQL", short: "SELECT · JOIN · CTE", accent: "emerald" },
+  { slug: "modeling", title: "BPMN, UML", short: "Схемы процессов", accent: "amber" },
+  { slug: "api", title: "HTTP и REST", short: "Postman · OpenAPI", accent: "rose" },
+  { slug: "tools", title: "Инструменты", short: "Jira · Git · Kafka", accent: "teal" },
+  { slug: "portfolio", title: "Портфолио", short: "Практика · работа", accent: "indigo" },
 ];
 
-export const TOTAL_WEEKS = 42;
+export const TOTAL_WEEKS = 24;
 export const WEEKLY_HOURS = "10–15 ч/нед";

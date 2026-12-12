@@ -1,123 +1,255 @@
 import fs from "node:fs";
 import path from "node:path";
-import Database from "better-sqlite3";
-import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { pathToFileURL } from "node:url";
+import { createClient } from "@libsql/client";
+import { asc, eq, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/libsql";
+import {
+  buildSchedule,
+  defaultScheduleSettings,
+  parseStudyDays,
+  serializeStudyDays,
+} from "../lib/schedule";
 import * as schema from "./schema";
 import { seedCourses, seedStages } from "./seed-data";
 
-const DDL = `
-CREATE TABLE IF NOT EXISTS stages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  slug TEXT NOT NULL UNIQUE,
-  title TEXT NOT NULL,
-  months TEXT NOT NULL,
-  description TEXT NOT NULL,
-  accent TEXT NOT NULL,
-  position INTEGER NOT NULL
-);
+/**
+ * Один драйвер для локального файла и Turso:
+ * - локально: file:///.../data/tracker.db
+ * - на Vercel: TURSO_DATABASE_URL (+ TURSO_AUTH_TOKEN)
+ */
+function resolveUrl(): string {
+  const remote = process.env.TURSO_DATABASE_URL?.trim();
+  if (remote) return remote;
 
-CREATE TABLE IF NOT EXISTS courses (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  stage_id INTEGER NOT NULL REFERENCES stages(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  provider TEXT NOT NULL,
-  url TEXT,
-  language TEXT NOT NULL DEFAULT 'ru',
-  format TEXT NOT NULL,
-  is_free INTEGER NOT NULL DEFAULT 1,
-  estimated_hours INTEGER NOT NULL DEFAULT 10,
-  description TEXT NOT NULL,
-  position INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS courses_stage_idx ON courses(stage_id);
-
-CREATE TABLE IF NOT EXISTS progress (
-  course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
-  percent INTEGER NOT NULL DEFAULT 0,
-  hours_spent REAL NOT NULL DEFAULT 0,
-  notes TEXT NOT NULL DEFAULT '',
-  started_at TEXT,
-  completed_at TEXT,
-  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-);
-CREATE INDEX IF NOT EXISTS progress_updated_idx ON progress(updated_at);
-`;
-
-function resolveDbPath(): string {
   const configured = process.env.DATABASE_PATH?.trim();
-  if (configured) return path.resolve(configured);
-  return path.join(process.cwd(), "data", "tracker.db");
-}
+  const file = configured
+    ? path.resolve(configured)
+    : path.join(process.cwd(), "data", "tracker.db");
 
-function createDatabase() {
-  const file = resolveDbPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-
-  const sqlite = new Database(file);
-  sqlite.pragma("journal_mode = WAL");
-  sqlite.pragma("foreign_keys = ON");
-
-  const db = drizzle(sqlite, { schema });
-  bootstrap(db, sqlite);
-  return db;
+  return pathToFileURL(file).href;
 }
 
-type AppDatabase = ReturnType<typeof createDatabase>;
+const client = createClient({
+  url: resolveUrl(),
+  authToken: process.env.TURSO_AUTH_TOKEN?.trim() || undefined,
+});
 
-function bootstrap(db: AppDatabase, sqlite: Database.Database) {
-  sqlite.exec(DDL);
+export const db = drizzle({ client, schema });
 
-  // Проверка и сид выполняются в одной транзакции, чтобы параллельные
-  // запросы при первом запуске не создали дубликаты.
-  db.transaction((tx) => {
-    const existing = tx
+const DDL = [
+  `CREATE TABLE IF NOT EXISTS stages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    months TEXT NOT NULL,
+    description TEXT NOT NULL,
+    accent TEXT NOT NULL,
+    position INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS courses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    stage_id INTEGER NOT NULL REFERENCES stages(id) ON DELETE CASCADE,
+    parent_id INTEGER REFERENCES courses(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    url TEXT,
+    language TEXT NOT NULL DEFAULT 'ru',
+    format TEXT NOT NULL,
+    is_free INTEGER NOT NULL DEFAULT 1,
+    estimated_hours INTEGER NOT NULL DEFAULT 10,
+    description TEXT NOT NULL,
+    position INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS courses_stage_idx ON courses(stage_id)`,
+  `CREATE TABLE IF NOT EXISTS progress (
+    course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+    percent INTEGER NOT NULL DEFAULT 0,
+    hours_spent REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    started_at TEXT,
+    completed_at TEXT,
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS progress_updated_idx ON progress(updated_at)`,
+  `CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    start_date TEXT NOT NULL,
+    weekly_hours REAL NOT NULL DEFAULT 15,
+    study_days TEXT NOT NULL DEFAULT '1,2,3,4,5',
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE TABLE IF NOT EXISTS schedule_items (
+    course_id INTEGER PRIMARY KEY REFERENCES courses(id) ON DELETE CASCADE,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    planned_hours REAL NOT NULL,
+    position INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS schedule_end_idx ON schedule_items(end_date)`,
+];
+
+async function migrate(sqlite: { execute: (query: string) => Promise<{ rows: unknown[] }> }) {
+  const result = await sqlite.execute("PRAGMA table_info(courses)");
+  const columns = result.rows as { name?: string }[];
+
+  if (!columns.some((column) => column.name === "parent_id")) {
+    await sqlite.execute(
+      "ALTER TABLE courses ADD COLUMN parent_id INTEGER REFERENCES courses(id) ON DELETE CASCADE",
+    );
+  }
+
+  await sqlite.execute("CREATE INDEX IF NOT EXISTS courses_parent_idx ON courses(parent_id)");
+}
+
+async function bootstrap() {
+  await client.execute("PRAGMA foreign_keys = ON");
+  await client.batch(DDL, "write");
+  await migrate(client);
+
+  await db.transaction(async (tx) => {
+    const courseCount = await tx
       .select({ count: sql<number>`count(*)`.mapWith(Number) })
       .from(schema.courses)
       .get();
 
-    if ((existing?.count ?? 0) > 0) return;
+    if ((courseCount?.count ?? 0) === 0) {
+      const stageRows = await tx.insert(schema.stages).values(seedStages).returning().all();
+      const stageIdBySlug = new Map(stageRows.map((row) => [row.slug, row.id]));
+      const courseIdByKey = new Map<string, number>();
 
-    const stageRows = tx.insert(schema.stages).values(seedStages).returning().all();
-    const stageIdBySlug = new Map(stageRows.map((row) => [row.slug, row.id]));
+      // Первый проход: вставляем все курсы без родителя.
+      for (const course of seedCourses) {
+        const stageId = stageIdBySlug.get(course.stageSlug);
+        if (!stageId) {
+          throw new Error(`Неизвестный этап в сиде: ${course.stageSlug}`);
+        }
 
-    const courseRows = seedCourses.map((course) => {
-      const stageId = stageIdBySlug.get(course.stageSlug);
-      if (!stageId) {
-        throw new Error(`Неизвестный этап в сиде: ${course.stageSlug}`);
+        const insertedCourse = await tx
+          .insert(schema.courses)
+          .values({
+            stageId,
+            title: course.title,
+            provider: course.provider,
+            url: course.url,
+            language: course.language,
+            format: course.format,
+            isFree: course.isFree,
+            estimatedHours: course.estimatedHours,
+            description: course.description,
+            position: course.position,
+          })
+          .returning({ id: schema.courses.id })
+          .get();
+
+        if (!insertedCourse) {
+          throw new Error(`Не удалось вставить курс: ${course.title}`);
+        }
+
+        courseIdByKey.set(course.key, insertedCourse.id);
       }
-      return {
-        stageId,
-        title: course.title,
-        provider: course.provider,
-        url: course.url,
-        language: course.language,
-        format: course.format,
-        isFree: true,
-        estimatedHours: course.estimatedHours,
-        description: course.description,
-        position: course.position,
-      };
-    });
 
-    const inserted = tx
-      .insert(schema.courses)
-      .values(courseRows)
-      .returning({ id: schema.courses.id })
-      .all();
+      // Второй проход: связываем подкурсы с курсами-контейнерами.
+      for (const course of seedCourses) {
+        if (!course.parentKey) continue;
 
-    if (inserted.length > 0) {
-      tx.insert(schema.progress)
-        .values(inserted.map(({ id }) => ({ courseId: id })))
+        const courseId = courseIdByKey.get(course.key);
+        const parentId = courseIdByKey.get(course.parentKey);
+        if (!courseId || !parentId) {
+          throw new Error(`Неизвестный родитель в сиде: ${course.parentKey}`);
+        }
+
+        await tx
+          .update(schema.courses)
+          .set({ parentId })
+          .where(eq(schema.courses.id, courseId))
+          .run();
+      }
+
+      const inserted = [...courseIdByKey.values()];
+
+      if (inserted.length > 0) {
+        await tx
+          .insert(schema.progress)
+          .values(inserted.map((courseId) => ({ courseId })))
+          .run();
+      }
+    }
+
+    const defaults = defaultScheduleSettings();
+    let settingsRow = await tx
+      .select()
+      .from(schema.settings)
+      .where(eq(schema.settings.id, 1))
+      .get();
+
+    if (!settingsRow) {
+      await tx
+        .insert(schema.settings)
+        .values({
+          id: 1,
+          startDate: defaults.startDate,
+          weeklyHours: defaults.weeklyHours,
+          studyDays: serializeStudyDays(defaults.studyDays),
+          updatedAt: new Date().toISOString(),
+        })
         .run();
+
+      settingsRow = await tx
+        .select()
+        .from(schema.settings)
+        .where(eq(schema.settings.id, 1))
+        .get();
+    }
+
+    const scheduleCount = await tx
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(schema.scheduleItems)
+      .get();
+
+    if ((scheduleCount?.count ?? 0) === 0 && settingsRow) {
+      const schedulable = await tx
+        .select({ id: schema.courses.id, estimatedHours: schema.courses.estimatedHours })
+        .from(schema.courses)
+        .innerJoin(schema.stages, eq(schema.courses.stageId, schema.stages.id))
+        .where(
+          sql`not exists (select 1 from courses child where child.parent_id = ${schema.courses.id})`,
+        )
+        .orderBy(asc(schema.stages.position), asc(schema.courses.position), asc(schema.courses.id))
+        .all();
+
+      const entries = buildSchedule(schedulable, {
+        startDate: settingsRow.startDate,
+        weeklyHours: settingsRow.weeklyHours,
+        studyDays: parseStudyDays(settingsRow.studyDays),
+      });
+
+      if (entries.length > 0) {
+        await tx
+          .insert(schema.scheduleItems)
+          .values(
+            entries.map((entry, index) => ({
+              courseId: entry.courseId,
+              startDate: entry.startDate,
+              endDate: entry.endDate,
+              plannedHours: entry.plannedHours,
+              position: index,
+            })),
+          )
+          .run();
+      }
     }
   });
 }
 
-const globalForDb = globalThis as unknown as { __mlopsPathDb?: AppDatabase };
+let ready: Promise<void> | null = null;
 
-export const db = globalForDb.__mlopsPathDb ?? createDatabase();
-
-if (process.env.NODE_ENV !== "production") {
-  globalForDb.__mlopsPathDb = db;
+/** Гарантирует, что схема создана и данные засеяны, до первого запроса. */
+export function ensureDb(): Promise<void> {
+  ready ??= bootstrap().catch((error) => {
+    ready = null;
+    throw error;
+  });
+  return ready;
 }

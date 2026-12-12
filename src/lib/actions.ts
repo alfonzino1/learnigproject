@@ -2,9 +2,11 @@
 
 import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
-import { db } from "@/db/client";
+import { redirect } from "next/navigation";
+import { db, ensureDb } from "@/db/client";
 import { courses, progress, stages } from "@/db/schema";
 import type { CourseStatus } from "@/lib/course-meta";
+import { applyScheduleSettings } from "@/lib/schedule-store";
 
 export type ActionResult = { ok: boolean; error?: string };
 
@@ -13,8 +15,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function getStageSlug(courseId: number): string | null {
-  const row = db
+async function getStageSlug(courseId: number): Promise<string | null> {
+  await ensureDb();
+  const row = await db
     .select({ slug: stages.slug })
     .from(courses)
     .innerJoin(stages, eq(courses.stageId, stages.id))
@@ -38,17 +41,19 @@ export async function saveCourseProgress(input: {
   hoursSpent: number;
   notes: string;
 }): Promise<ActionResult> {
+  await ensureDb();
+
   const courseId = Math.trunc(Number(input.courseId));
   if (!Number.isInteger(courseId) || courseId <= 0) {
     return { ok: false, error: "Некорректный идентификатор курса" };
   }
 
-  const stageSlug = getStageSlug(courseId);
+  const stageSlug = await getStageSlug(courseId);
   if (!stageSlug) {
     return { ok: false, error: "Курс не найден" };
   }
 
-  const existing = db
+  const existing = await db
     .select()
     .from(progress)
     .where(eq(progress.courseId, courseId))
@@ -62,7 +67,8 @@ export async function saveCourseProgress(input: {
   const startedAt = existing?.startedAt ?? (percent > 0 ? timestamp : null);
   const completedAt = percent >= 100 ? (existing?.completedAt ?? timestamp) : null;
 
-  db.insert(progress)
+  await db
+    .insert(progress)
     .values({
       courseId,
       percent,
@@ -97,8 +103,10 @@ export async function setCourseStatus(
     return { ok: false, error: "Некорректный статус" };
   }
 
+  await ensureDb();
+
   const id = Math.trunc(Number(courseId));
-  const existing = db
+  const existing = await db
     .select()
     .from(progress)
     .where(eq(progress.courseId, id))
@@ -128,4 +136,26 @@ export async function setStatusForm(formData: FormData): Promise<void> {
   if (!["todo", "in_progress", "done"].includes(status)) return;
 
   await setCourseStatus(courseId, status);
+}
+
+function calendarError(message: string): never {
+  redirect(`/calendar?error=${encodeURIComponent(message)}`);
+}
+
+export async function saveScheduleSettings(formData: FormData): Promise<void> {
+  const result = await applyScheduleSettings({
+    startDate: String(formData.get("startDate") ?? ""),
+    weeklyHours: Number(formData.get("weeklyHours")),
+    studyDays: formData.getAll("studyDays").map((value) => Number(value)),
+  });
+
+  if (!result.ok) {
+    calendarError(result.error);
+  }
+
+  revalidatePath("/");
+  revalidatePath("/calendar");
+  revalidatePath("/roadmap");
+
+  redirect("/calendar?saved=1");
 }

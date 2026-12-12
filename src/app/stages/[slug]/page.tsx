@@ -1,4 +1,4 @@
-import { Check, ChevronRight, Play, RotateCcw } from "lucide-react";
+import { Check, ChevronRight, Layers, Play, RotateCcw } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -19,13 +19,13 @@ export async function generateMetadata({
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const stage = getStageBySlug(slug);
+  const stage = await getStageBySlug(slug);
   return { title: stage?.title ?? "Этап" };
 }
 
 export default async function StagePage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
-  const stage = getStageBySlug(slug);
+  const stage = await getStageBySlug(slug);
 
   if (!stage) notFound();
 
@@ -99,6 +99,12 @@ export default async function StagePage({ params }: { params: Promise<{ slug: st
                     {course.title}
                   </Link>
                   <FormatBadge format={course.format} />
+                  {course.childCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-400/25 bg-sky-400/10 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                      <Layers className="h-3 w-3" />
+                      {course.childCount} подкурсов
+                    </span>
+                  )}
                   <span className="text-[11px] text-slate-500">
                     {LANGUAGE_LABELS[course.language]}
                   </span>
@@ -122,47 +128,48 @@ export default async function StagePage({ params }: { params: Promise<{ slug: st
               <div className="flex shrink-0 items-center gap-2">
                 <StatusPill percent={course.percent} />
 
-                {course.percent < 100 ? (
-                  <>
+                {course.childCount === 0 &&
+                  (course.percent < 100 ? (
+                    <>
+                      <form action={setStatusForm}>
+                        <input type="hidden" name="courseId" value={course.id} />
+                        <input type="hidden" name="status" value="in_progress" />
+                        <button
+                          type="submit"
+                          aria-label={`Начать: ${course.title}`}
+                          title="Начать / продолжить"
+                          className={`${iconButton} border-sky-400/25 bg-sky-400/10 text-sky-300 hover:bg-sky-400/20`}
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                        </button>
+                      </form>
+                      <form action={setStatusForm}>
+                        <input type="hidden" name="courseId" value={course.id} />
+                        <input type="hidden" name="status" value="done" />
+                        <button
+                          type="submit"
+                          aria-label={`Отметить пройденным: ${course.title}`}
+                          title="Отметить пройденным"
+                          className={`${iconButton} border-emerald-400/25 bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20`}
+                        >
+                          <Check className="h-4 w-4" />
+                        </button>
+                      </form>
+                    </>
+                  ) : (
                     <form action={setStatusForm}>
                       <input type="hidden" name="courseId" value={course.id} />
-                      <input type="hidden" name="status" value="in_progress" />
+                      <input type="hidden" name="status" value="todo" />
                       <button
                         type="submit"
-                        aria-label={`Начать: ${course.title}`}
-                        title="Начать / продолжить"
-                        className={`${iconButton} border-sky-400/25 bg-sky-400/10 text-sky-300 hover:bg-sky-400/20`}
+                        aria-label={`Сбросить прогресс: ${course.title}`}
+                        title="Сбросить прогресс"
+                        className={`${iconButton} border-line bg-white/[0.03] text-slate-400 hover:border-white/20 hover:text-white`}
                       >
-                        <Play className="h-3.5 w-3.5" />
+                        <RotateCcw className="h-3.5 w-3.5" />
                       </button>
                     </form>
-                    <form action={setStatusForm}>
-                      <input type="hidden" name="courseId" value={course.id} />
-                      <input type="hidden" name="status" value="done" />
-                      <button
-                        type="submit"
-                        aria-label={`Отметить пройденным: ${course.title}`}
-                        title="Отметить пройденным"
-                        className={`${iconButton} border-emerald-400/25 bg-emerald-400/10 text-emerald-300 hover:bg-emerald-400/20`}
-                      >
-                        <Check className="h-4 w-4" />
-                      </button>
-                    </form>
-                  </>
-                ) : (
-                  <form action={setStatusForm}>
-                    <input type="hidden" name="courseId" value={course.id} />
-                    <input type="hidden" name="status" value="todo" />
-                    <button
-                      type="submit"
-                      aria-label={`Сбросить прогресс: ${course.title}`}
-                      title="Сбросить прогресс"
-                      className={`${iconButton} border-line bg-white/[0.03] text-slate-400 hover:border-white/20 hover:text-white`}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                    </button>
-                  </form>
-                )}
+                  ))}
 
                 <Link
                   href={`/courses/${course.id}`}

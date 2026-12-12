@@ -10,7 +10,7 @@ import {
   type CourseStatus,
   type Language,
 } from "@/lib/course-meta";
-import { filterCourses, getCourses, getStageViews } from "@/lib/queries";
+import { filterCourses, getStageViews, getTopLevelCourses } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
@@ -49,8 +49,8 @@ export default async function CoursesPage({ searchParams }: { searchParams: Sear
     language: parseLanguage(pick(params.language)),
   };
 
-  const all = getCourses();
-  const stages = getStageViews();
+  const all = await getTopLevelCourses();
+  const stages = await getStageViews();
   const items = filterCourses(all, current);
 
   return (
@@ -64,8 +64,8 @@ export default async function CoursesPage({ searchParams }: { searchParams: Sear
             Все материалы пути
           </h1>
           <p className="mt-2 max-w-2xl text-sm text-muted">
-            {all.length} бесплатных ресурса: курсы, книги, документация и практика. Фильтруйте по
-            этапу, формату и статусу.
+            {all.length} материалов: курсы, тренажёры, статьи, документация и сообщества.
+            Фильтруйте по этапу, формату и статусу — цена отмечена на карточках.
           </p>
         </div>
         <Link

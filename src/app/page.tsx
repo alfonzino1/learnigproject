@@ -1,5 +1,6 @@
 import {
   ArrowRight,
+  CalendarDays,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -12,15 +13,47 @@ import Link from "next/link";
 import { CourseCard } from "@/components/course-card";
 import { ProgressBar, ProgressRing, SectionHeader, StatCard, StatusPill } from "@/components/ui";
 import { ACCENT } from "@/lib/course-meta";
-import { getActiveCourses, getCourses, getOverview, getStageViews } from "@/lib/queries";
+import { formatIsoDate, formatIsoRange } from "@/lib/dates";
+import {
+  getActiveCourses,
+  getFirstCourse,
+  getOverview,
+  getStageViews,
+  getTodayAgenda,
+  type ScheduleEntryView,
+} from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
-export default function DashboardPage() {
-  const overview = getOverview();
-  const stages = getStageViews();
-  const active = getActiveCourses(4);
-  const firstCourse = getCourses().find((course) => course.percent === 0);
+function AgendaRow({ item }: { item: ScheduleEntryView }) {
+  const palette = ACCENT[item.course.accent];
+
+  return (
+    <li>
+      <Link
+        href={`/courses/${item.course.id}`}
+        className="flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition hover:bg-white/[0.04]"
+      >
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${palette.dot}`} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-medium text-slate-200">
+            {item.course.title}
+          </span>
+          <span className="block truncate text-[10px] text-slate-500">
+            {formatIsoRange(item.startDate, item.endDate)} · {item.plannedHours} ч
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+export default async function DashboardPage() {
+  const overview = await getOverview();
+  const stages = await getStageViews();
+  const active = await getActiveCourses(4);
+  const firstCourse = await getFirstCourse();
+  const agenda = await getTodayAgenda();
 
   const nextSteps = stages.flatMap((stage) =>
     stage.nextCourse ? [{ stage, course: stage.nextCourse }] : [],
@@ -42,13 +75,13 @@ export default function DashboardPage() {
             <div className="min-w-0">
               <p className="inline-flex items-center gap-2 rounded-full border border-sky-400/20 bg-sky-400/[0.07] px-3 py-1 text-[11px] font-medium text-sky-200">
                 <Sparkles className="h-3.5 w-3.5" />
-                План на 8–10 месяцев
+                План на 24 недели
               </p>
               <h1 className="mt-3 text-balance text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-                Ваш путь в MLOps
+                Ваш путь в системный анализ
               </h1>
               <p className="mt-2 max-w-md text-sm leading-relaxed text-slate-400">
-                Все бесплатные материалы в одном месте. Отмечайте прогресс, записывайте часы и
+                Все материалы подборки в одном месте. Отмечайте прогресс, записывайте часы и
                 заметки — и держите темп 10–15 часов в неделю.
               </p>
               <div className="mt-5 flex flex-wrap gap-2">
@@ -74,9 +107,9 @@ export default function DashboardPage() {
             <span className="h-1 w-1 rounded-full bg-slate-600" />
             <span>~{overview.hoursPlanned} ч контента</span>
             <span className="h-1 w-1 rounded-full bg-slate-600" />
-            <span>5 этапов</span>
+            <span>{stages.length} этапов</span>
             <span className="h-1 w-1 rounded-full bg-slate-600" />
-            <span>полностью бесплатно</span>
+            <span>с пометками о цене</span>
           </div>
         </div>
 
@@ -105,11 +138,103 @@ export default function DashboardPage() {
           <StatCard
             label="Ритм"
             value="10–15 ч"
-            hint="в неделю · ~42 недели"
+            hint="в неделю · ~24 недели"
             icon={<Flame className="h-3.5 w-3.5" />}
             accent="violet"
           />
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-line bg-panel/70 p-5 sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-sky-300" />
+            <h2 className="text-lg font-semibold text-white">Сегодня</h2>
+            <span className="text-sm text-muted">
+              · {formatIsoDate(agenda.today, { weekday: true })}
+            </span>
+          </div>
+          <Link
+            href="/calendar"
+            className="inline-flex items-center gap-1 text-sm font-medium text-slate-300 transition hover:text-white"
+          >
+            Календарь
+            <ChevronRight className="h-4 w-4" />
+          </Link>
+        </div>
+
+        {agenda.overdue.length === 0 &&
+        agenda.dueToday.length === 0 &&
+        agenda.upcoming.length === 0 ? (
+          <p className="mt-3 text-sm text-muted">
+            План на сегодня закрыт. Хорошая точка, чтобы сделать мини-проект или отдохнуть.
+          </p>
+        ) : (
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-rose-400/20 bg-rose-400/[0.05] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-300">
+                Просрочено · {agenda.overdue.length}
+              </p>
+              {agenda.overdue.length === 0 ? (
+                <p className="mt-2 text-xs text-slate-500">Нет просрочек.</p>
+              ) : (
+                <ul className="mt-2 space-y-1">
+                  {agenda.overdue.slice(0, 3).map((item) => (
+                    <AgendaRow key={item.course.id} item={item} />
+                  ))}
+                </ul>
+              )}
+              {agenda.overdue.length > 3 && (
+                <p className="mt-2 text-[11px] text-rose-300/70">
+                  и ещё {agenda.overdue.length - 3}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-sky-400/20 bg-sky-400/[0.05] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-sky-300">
+                По плану сегодня · {agenda.dueToday.length}
+              </p>
+              {agenda.dueToday.length === 0 ? (
+                <p className="mt-2 text-xs text-slate-500">Сегодня новых материалов нет.</p>
+              ) : (
+                <ul className="mt-2 space-y-1">
+                  {agenda.dueToday.slice(0, 3).map((item) => (
+                    <AgendaRow key={item.course.id} item={item} />
+                  ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="rounded-xl border border-line bg-white/[0.02] p-3">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Далее · {agenda.upcoming.length}
+              </p>
+              {agenda.upcoming.length === 0 ? (
+                <p className="mt-2 text-xs text-slate-500">Следующих материалов нет.</p>
+              ) : (
+                <ul className="mt-2 space-y-1">
+                  {agenda.upcoming.map((item) => (
+                    <AgendaRow key={item.course.id} item={item} />
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+
+        {agenda.currentWeek && (
+          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft pt-3 text-[11px] text-slate-500">
+            <span>
+              Неделя {agenda.currentWeek.index} ·{" "}
+              {formatIsoRange(agenda.currentWeek.weekStart, agenda.currentWeek.weekEnd)}
+            </span>
+            <span className="h-1 w-1 rounded-full bg-slate-600" />
+            <span>{agenda.currentWeek.plannedHours} ч в плане</span>
+            <span className="h-1 w-1 rounded-full bg-slate-600" />
+            <span className="text-slate-400">{agenda.currentWeek.percent}% выполнено</span>
+          </div>
+        )}
       </section>
 
       {active.length > 0 ? (
@@ -256,11 +381,11 @@ export default function DashboardPage() {
           <h2 className="text-lg font-semibold text-white">Правила, которые работают</h2>
           <ol className="mt-4 space-y-3 text-sm leading-relaxed text-slate-400">
             {[
-              "Не копите курсы: после каждого этапа — мини-проект.",
-              "Сертификаты необязательны. Важнее GitHub и умение объяснить решения.",
-              "Подтяните технический английский: документация всё равно на нём.",
-              "Общайтесь в ODS и DataTalks.Club — там делятся вакансиями.",
-              "Параллельно ищите стажировки DevOps или ML-инженера.",
+              "После каждого этапа — артефакт: BPMN-схема, ER-модель или OpenAPI-спека.",
+              "Сертификаты необязательны. Важнее портфолио и умение объяснить решения.",
+              "Проверяйте данные сами: SQL экономит дни ожидания выгрузки.",
+              "Общайтесь в Telegram-каналах аналитиков — там делятся вакансиями.",
+              "Параллельно ищите стажировки и junior-позиции аналитика.",
             ].map((tip, index) => (
               <li key={tip} className="flex gap-3">
                 <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-line bg-white/[0.04] text-[10px] font-semibold text-slate-300">
