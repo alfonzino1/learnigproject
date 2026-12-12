@@ -103,6 +103,127 @@ async function migrate(sqlite: { execute: (query: string) => Promise<{ rows: unk
   await sqlite.execute("CREATE INDEX IF NOT EXISTS courses_parent_idx ON courses(parent_id)");
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function seedCatalog(tx: Tx) {
+  const stageRows = await tx.insert(schema.stages).values(seedStages).returning().all();
+  const stageIdBySlug = new Map(stageRows.map((row) => [row.slug, row.id]));
+  const courseIdByKey = new Map<string, number>();
+
+  // Первый проход: вставляем все курсы без родителя.
+  for (const course of seedCourses) {
+    const stageId = stageIdBySlug.get(course.stageSlug);
+    if (!stageId) {
+      throw new Error(`Неизвестный этап в сиде: ${course.stageSlug}`);
+    }
+
+    const insertedCourse = await tx
+      .insert(schema.courses)
+      .values({
+        stageId,
+        title: course.title,
+        provider: course.provider,
+        url: course.url,
+        language: course.language,
+        format: course.format,
+        isFree: course.isFree,
+        estimatedHours: course.estimatedHours,
+        description: course.description,
+        position: course.position,
+      })
+      .returning({ id: schema.courses.id })
+      .get();
+
+    if (!insertedCourse) {
+      throw new Error(`Не удалось вставить курс: ${course.title}`);
+    }
+
+    courseIdByKey.set(course.key, insertedCourse.id);
+  }
+
+  // Второй проход: связываем подкурсы с курсами-контейнерами.
+  for (const course of seedCourses) {
+    if (!course.parentKey) continue;
+
+    const courseId = courseIdByKey.get(course.key);
+    const parentId = courseIdByKey.get(course.parentKey);
+    if (!courseId || !parentId) {
+      throw new Error(`Неизвестный родитель в сиде: ${course.parentKey}`);
+    }
+
+    await tx
+      .update(schema.courses)
+      .set({ parentId })
+      .where(eq(schema.courses.id, courseId))
+      .run();
+  }
+
+  const inserted = [...courseIdByKey.values()];
+
+  if (inserted.length > 0) {
+    await tx
+      .insert(schema.progress)
+      .values(inserted.map((courseId) => ({ courseId })))
+      .run();
+  }
+}
+
+async function seedSchedule(tx: Tx, settingsRow: typeof schema.settings.$inferSelect) {
+  const schedulable = await tx
+    .select({ id: schema.courses.id, estimatedHours: schema.courses.estimatedHours })
+    .from(schema.courses)
+    .innerJoin(schema.stages, eq(schema.courses.stageId, schema.stages.id))
+    .where(sql`not exists (select 1 from courses child where child.parent_id = ${schema.courses.id})`)
+    .orderBy(asc(schema.stages.position), asc(schema.courses.position), asc(schema.courses.id))
+    .all();
+
+  const entries = buildSchedule(schedulable, {
+    startDate: settingsRow.startDate,
+    weeklyHours: settingsRow.weeklyHours,
+    studyDays: parseStudyDays(settingsRow.studyDays),
+  });
+
+  if (entries.length > 0) {
+    await tx
+      .insert(schema.scheduleItems)
+      .values(
+        entries.map((entry, index) => ({
+          courseId: entry.courseId,
+          startDate: entry.startDate,
+          endDate: entry.endDate,
+          plannedHours: entry.plannedHours,
+          position: index,
+        })),
+      )
+      .run();
+  }
+}
+
+async function readSettings(tx: Tx) {
+  return tx.select().from(schema.settings).where(eq(schema.settings.id, 1)).get();
+}
+
+async function ensureSettings(tx: Tx) {
+  const existing = await readSettings(tx);
+  if (existing) return existing;
+
+  const defaults = defaultScheduleSettings();
+  await tx
+    .insert(schema.settings)
+    .values({
+      id: 1,
+      startDate: defaults.startDate,
+      weeklyHours: defaults.weeklyHours,
+      studyDays: serializeStudyDays(defaults.studyDays),
+      updatedAt: new Date().toISOString(),
+    })
+    .run();
+
+  const created = await readSettings(tx);
+  if (!created) throw new Error("Не удалось создать настройки графика");
+  return created;
+}
+
 async function bootstrap() {
   await client.execute("PRAGMA foreign_keys = ON");
   await client.batch(DDL, "write");
@@ -115,131 +236,79 @@ async function bootstrap() {
       .get();
 
     if ((courseCount?.count ?? 0) === 0) {
-      const stageRows = await tx.insert(schema.stages).values(seedStages).returning().all();
-      const stageIdBySlug = new Map(stageRows.map((row) => [row.slug, row.id]));
-      const courseIdByKey = new Map<string, number>();
-
-      // Первый проход: вставляем все курсы без родителя.
-      for (const course of seedCourses) {
-        const stageId = stageIdBySlug.get(course.stageSlug);
-        if (!stageId) {
-          throw new Error(`Неизвестный этап в сиде: ${course.stageSlug}`);
-        }
-
-        const insertedCourse = await tx
-          .insert(schema.courses)
-          .values({
-            stageId,
-            title: course.title,
-            provider: course.provider,
-            url: course.url,
-            language: course.language,
-            format: course.format,
-            isFree: course.isFree,
-            estimatedHours: course.estimatedHours,
-            description: course.description,
-            position: course.position,
-          })
-          .returning({ id: schema.courses.id })
-          .get();
-
-        if (!insertedCourse) {
-          throw new Error(`Не удалось вставить курс: ${course.title}`);
-        }
-
-        courseIdByKey.set(course.key, insertedCourse.id);
-      }
-
-      // Второй проход: связываем подкурсы с курсами-контейнерами.
-      for (const course of seedCourses) {
-        if (!course.parentKey) continue;
-
-        const courseId = courseIdByKey.get(course.key);
-        const parentId = courseIdByKey.get(course.parentKey);
-        if (!courseId || !parentId) {
-          throw new Error(`Неизвестный родитель в сиде: ${course.parentKey}`);
-        }
-
-        await tx
-          .update(schema.courses)
-          .set({ parentId })
-          .where(eq(schema.courses.id, courseId))
-          .run();
-      }
-
-      const inserted = [...courseIdByKey.values()];
-
-      if (inserted.length > 0) {
-        await tx
-          .insert(schema.progress)
-          .values(inserted.map((courseId) => ({ courseId })))
-          .run();
-      }
+      await seedCatalog(tx);
     }
 
-    const defaults = defaultScheduleSettings();
-    let settingsRow = await tx
-      .select()
-      .from(schema.settings)
-      .where(eq(schema.settings.id, 1))
-      .get();
-
-    if (!settingsRow) {
-      await tx
-        .insert(schema.settings)
-        .values({
-          id: 1,
-          startDate: defaults.startDate,
-          weeklyHours: defaults.weeklyHours,
-          studyDays: serializeStudyDays(defaults.studyDays),
-          updatedAt: new Date().toISOString(),
-        })
-        .run();
-
-      settingsRow = await tx
-        .select()
-        .from(schema.settings)
-        .where(eq(schema.settings.id, 1))
-        .get();
-    }
+    const settingsRow = await ensureSettings(tx);
 
     const scheduleCount = await tx
       .select({ count: sql<number>`count(*)`.mapWith(Number) })
       .from(schema.scheduleItems)
       .get();
 
-    if ((scheduleCount?.count ?? 0) === 0 && settingsRow) {
-      const schedulable = await tx
-        .select({ id: schema.courses.id, estimatedHours: schema.courses.estimatedHours })
-        .from(schema.courses)
-        .innerJoin(schema.stages, eq(schema.courses.stageId, schema.stages.id))
-        .where(
-          sql`not exists (select 1 from courses child where child.parent_id = ${schema.courses.id})`,
-        )
-        .orderBy(asc(schema.stages.position), asc(schema.courses.position), asc(schema.courses.id))
-        .all();
-
-      const entries = buildSchedule(schedulable, {
-        startDate: settingsRow.startDate,
-        weeklyHours: settingsRow.weeklyHours,
-        studyDays: parseStudyDays(settingsRow.studyDays),
-      });
-
-      if (entries.length > 0) {
-        await tx
-          .insert(schema.scheduleItems)
-          .values(
-            entries.map((entry, index) => ({
-              courseId: entry.courseId,
-              startDate: entry.startDate,
-              endDate: entry.endDate,
-              plannedHours: entry.plannedHours,
-              position: index,
-            })),
-          )
-          .run();
-      }
+    if ((scheduleCount?.count ?? 0) === 0) {
+      await seedSchedule(tx, settingsRow);
     }
+  });
+}
+
+export type CatalogResetResult = {
+  backupSuffix: string;
+  stages: number;
+  courses: number;
+  leaves: number;
+  progress: number;
+  schedule: number;
+};
+
+/**
+ * Пересоздаёт каталог этапов и материалов по актуальному сиду.
+ * Перед удалением копирует таблицы в `backup_<дата>_*`, настройки графика
+ * (дата старта, часы, учебные дни) сохраняются, график пересобирается заново.
+ */
+export async function resetCatalog(): Promise<CatalogResetResult> {
+  await ensureDb();
+
+  return db.transaction(async (tx) => {
+    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
+    const backup = (table: string) => `backup_${stamp}_${table}`;
+
+    for (const table of ["stages", "courses", "progress", "schedule_items"]) {
+      await tx.run(sql.raw(`CREATE TABLE IF NOT EXISTS ${backup(table)} AS SELECT * FROM ${table}`));
+    }
+
+    await tx.run(sql`DELETE FROM schedule_items`);
+    await tx.run(sql`DELETE FROM progress`);
+    await tx.run(sql`DELETE FROM courses`);
+    await tx.run(sql`DELETE FROM stages`);
+    await tx.run(sql`DELETE FROM sqlite_sequence WHERE name IN ('stages', 'courses')`);
+
+    await seedCatalog(tx);
+    const settingsRow = await ensureSettings(tx);
+    await seedSchedule(tx, settingsRow);
+
+    const countOf = async (table: typeof schema.stages | typeof schema.courses | typeof schema.progress | typeof schema.scheduleItems) => {
+      const row = await tx
+        .select({ count: sql<number>`count(*)`.mapWith(Number) })
+        .from(table)
+        .get();
+      return row?.count ?? 0;
+    };
+
+    const leaves = await tx
+      .select({ count: sql<number>`count(*)`.mapWith(Number) })
+      .from(schema.courses)
+      .where(sql`not exists (select 1 from courses child where child.parent_id = ${schema.courses.id})`)
+      .get();
+
+    return {
+      backupSuffix: stamp,
+      stages: await countOf(schema.stages),
+      courses: await countOf(schema.courses),
+      leaves: leaves?.count ?? 0,
+      progress: await countOf(schema.progress),
+      schedule: await countOf(schema.scheduleItems),
+    };
   });
 }
 
