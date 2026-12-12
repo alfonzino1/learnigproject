@@ -8,8 +8,11 @@
     "build": "next build",
     "start": "next start -p 3100",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test scripts/schedule.test.ts",
-    "db:init": "tsx scripts/init-db.ts"
+    "test": "node --import tsx --test scripts/schedule.test.ts scripts/telegram.test.ts",
+    "db:init": "tsx scripts/init-db.ts",
+    "telegram:preview": "node --env-file-if-exists=.env --import tsx scripts/notify-preview.ts",
+    "telegram:send": "node --env-file-if-exists=.env --import tsx scripts/notify-preview.ts --send",
+    "telegram:chat-id": "node --env-file-if-exists=.env --import tsx scripts/telegram-chat-id.ts"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
