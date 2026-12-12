@@ -261,15 +261,50 @@ export type CatalogResetResult = {
   schedule: number;
 };
 
+export type ProgressStats = {
+  active: number;
+  percent: number;
+  hours: number;
+};
+
+export class CatalogResetBlockedError extends Error {
+  constructor(public readonly stats: ProgressStats) {
+    super("В базе есть прогресс — пересборка отменена");
+    this.name = "CatalogResetBlockedError";
+  }
+}
+
 /**
  * Пересоздаёт каталог этапов и материалов по актуальному сиду.
  * Перед удалением копирует таблицы в `backup_<дата>_*`, настройки графика
  * (дата старта, часы, учебные дни) сохраняются, график пересобирается заново.
+ * Если есть реальный прогресс, требует `force: true`.
  */
-export async function resetCatalog(): Promise<CatalogResetResult> {
+export async function resetCatalog(options: { force?: boolean } = {}): Promise<CatalogResetResult> {
   await ensureDb();
 
-  return db.transaction(async (tx) => {
+  let blocked: ProgressStats | null = null;
+
+  const result = await db.transaction(async (tx): Promise<CatalogResetResult | null> => {
+    const active = await tx
+      .select({
+        active: sql<number>`count(*)`.mapWith(Number),
+        percent: sql<number>`coalesce(sum(percent), 0)`.mapWith(Number),
+        hours: sql<number>`coalesce(sum(hours_spent), 0)`.mapWith(Number),
+      })
+      .from(schema.progress)
+      .where(
+        sql`percent > 0 or hours_spent > 0 or length(trim(notes)) > 0 or started_at is not null`,
+      )
+      .get();
+
+    blocked = {
+      active: active?.active ?? 0,
+      percent: active?.percent ?? 0,
+      hours: active?.hours ?? 0,
+    };
+    if (blocked.active > 0 && !options.force) return null;
+
     const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14);
     const backup = (table: string) => `backup_${stamp}_${table}`;
 
@@ -310,6 +345,9 @@ export async function resetCatalog(): Promise<CatalogResetResult> {
       schedule: await countOf(schema.scheduleItems),
     };
   });
+
+  if (!result) throw new CatalogResetBlockedError(blocked ?? { active: 0, percent: 0, hours: 0 });
+  return result;
 }
 
 let ready: Promise<void> | null = null;
